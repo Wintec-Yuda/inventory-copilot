@@ -4,8 +4,8 @@ import { Logo } from "@/components/logo";
 import { getI18n } from "@/i18n/server";
 import { currentUser } from "@/server/session";
 import { listThreads } from "@/server/threads";
-import { ThreadList } from "./thread-list";
-import { UserMenu } from "./user-menu";
+import { ThreadList } from "./chat/thread-list";
+import { UserMenu } from "./chat/user-menu";
 
 export const dynamic = "force-dynamic";
 

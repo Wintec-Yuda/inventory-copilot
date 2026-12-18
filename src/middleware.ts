@@ -6,4 +6,4 @@ export function middleware(req: NextRequest) {
 	return NextResponse.next();
 }
 
-export const config = { matcher: ["/chat/:path*"] };
+export const config = { matcher: ["/chat/:path*", "/purchase-orders/:path*"] };

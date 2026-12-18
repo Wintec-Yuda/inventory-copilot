@@ -1,4 +1,5 @@
-import { index, integer, jsonb, pgSchema, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { check, index, integer, jsonb, numeric, pgSchema, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 
 /**
  * Copilot keeps its own tables in the `copilot` schema of the same Supabase database as Gudangku.
@@ -47,3 +48,53 @@ export const runs = copilot.table(
 );
 
 export type RunStep = { node: string; tool?: string; args?: unknown; ms?: number; ok?: boolean };
+
+export const PO_STATUSES = ["sent", "partially_received", "received", "cancelled"] as const;
+export type PoStatus = (typeof PO_STATUSES)[number];
+
+/** Numbers come from this sequence: PO-<year>-<5 digits>. The demo reset restarts it. */
+export const poNumberSeq = copilot.sequence("po_number_seq", { startWith: 1 });
+
+/** Purchase orders the copilot drafted and a user approved. One PO per supplier. */
+export const purchaseOrders = copilot.table(
+	"purchase_orders",
+	{
+		id: id(),
+		number: text("number").notNull().unique(),
+		supplier: text("supplier").notNull(),
+		// Gudangku warehouse code the goods are delivered to
+		warehouse: text("warehouse").notNull(),
+		status: text("status", { enum: PO_STATUSES }).notNull().default("sent"),
+		total: numeric("total", { precision: 14, scale: 2, mode: "number" }).notNull(),
+		threadId: uuid("thread_id").references(() => threads.id, { onDelete: "set null" }),
+		createdBy: uuid("created_by").notNull(),
+		// The agent's tool-call id: approving the same draft twice cannot create the same PO twice
+		draftRef: text("draft_ref"),
+		createdAt: createdAt(),
+	},
+	(t) => [
+		index("purchase_orders_created_idx").on(t.createdAt),
+		unique("purchase_orders_draft_ref_supplier_key").on(t.draftRef, t.supplier),
+		check("purchase_orders_status_check", sql`${t.status} in ('sent','partially_received','received','cancelled')`),
+	],
+);
+
+export const purchaseOrderItems = copilot.table(
+	"purchase_order_items",
+	{
+		id: id(),
+		purchaseOrderId: uuid("purchase_order_id")
+			.notNull()
+			.references(() => purchaseOrders.id, { onDelete: "cascade" }),
+		sku: text("sku").notNull(),
+		name: text("name").notNull(),
+		unit: text("unit").notNull(),
+		quantity: integer("quantity").notNull(),
+		unitCost: numeric("unit_cost", { precision: 14, scale: 2, mode: "number" }).notNull(),
+		receivedQuantity: integer("received_quantity").notNull().default(0),
+	},
+	(t) => [
+		index("purchase_order_items_po_idx").on(t.purchaseOrderId),
+		check("purchase_order_items_quantity_check", sql`${t.quantity} > 0`),
+	],
+);

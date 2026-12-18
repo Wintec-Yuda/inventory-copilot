@@ -1,8 +1,13 @@
 import type { BaseMessage } from "@langchain/core/messages";
+import type { PoDraft } from "../po-draft";
+import type { SavedPo } from "../purchase-orders";
+
+/** An approval card: waiting for the user, or already decided. */
+export type UiPoCard = { toolCallId: string; draft: PoDraft; status: "pending" | "approved" | "rejected"; saved?: SavedPo[] };
 
 /** A chat bubble as the UI shows it, rebuilt from the LangGraph checkpoint. */
 export type UiToolCall = { id: string; name: string; args: Record<string, unknown>; ok?: boolean };
-export type UiMessage = { id: string; role: "user" | "assistant"; text: string; tools: UiToolCall[]; model?: string };
+export type UiMessage = { id: string; role: "user" | "assistant"; text: string; tools: UiToolCall[]; model?: string; po?: UiPoCard };
 
 /** Gemini may return content as an array of parts; only the text parts are shown. */
 export function textOf(content: unknown): string {
@@ -35,9 +40,11 @@ export function toUiMessages(messages: BaseMessage[]): UiMessage[] {
 			const label = (m.response_metadata as { model_label?: string } | undefined)?.model_label;
 			if (label) bubble.model = label;
 		} else if (type === "tool" && bubble) {
-			const tm = m as BaseMessage & { tool_call_id: string };
+			const tm = m as BaseMessage & { tool_call_id: string; artifact?: { decision?: "approved" | "rejected"; draft?: PoDraft; saved?: SavedPo[] } };
 			const call = bubble.tools.find((c) => c.id === tm.tool_call_id);
 			if (call) call.ok = !textOf(m.content).startsWith('{"error"');
+			const a = tm.artifact;
+			if (a?.decision && a.draft) bubble.po = { toolCallId: tm.tool_call_id, draft: a.draft, status: a.decision, saved: a.saved };
 		}
 	}
 	return out;

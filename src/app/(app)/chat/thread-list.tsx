@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquare, Plus } from "lucide-react";
+import { ClipboardList, MessageSquare, Plus } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -39,6 +39,15 @@ export function ThreadList({ threads: initial }: { threads: Thread[] }) {
 					<Plus className="size-4" /> {t.chat.newChat}
 				</Link>
 			</div>
+			<Link
+				href="/purchase-orders"
+				className={cn(
+					"mx-2 mb-3 flex items-center gap-2 rounded-lg px-2 py-2 text-sm transition",
+					path.startsWith("/purchase-orders") ? "bg-emerald-50 text-emerald-900" : "text-foreground/80 hover:bg-muted",
+				)}
+			>
+				<ClipboardList className="size-4 opacity-70" /> {t.nav.purchaseOrders}
+			</Link>
 			<p className="px-4 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{t.chat.history}</p>
 			<nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
 				{threads.length === 0 && <p className="px-2 py-3 text-xs text-muted-foreground">{t.chat.empty}</p>}

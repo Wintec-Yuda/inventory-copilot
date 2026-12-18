@@ -8,6 +8,7 @@ import type { ChatEvent } from "@/app/api/chat/route";
 import { useI18n } from "@/i18n/client";
 import { cn } from "@/lib/utils";
 import type { UiMessage, UiToolCall } from "@/server/agent/messages";
+import { PoCard, type PoDecision } from "./po-card";
 import { THREAD_EVENT } from "./thread-list";
 
 type LiveTool = UiToolCall & { status: "running" | "ok" | "error"; ms?: number };
@@ -65,6 +66,16 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 					}),
 				}));
 				break;
+			case "approval":
+				patchLast((b) => ({
+					...b,
+					po: { toolCallId: "", draft: e.approval.draft, status: "pending" },
+					tools: b.tools.map((c) => (c.status === "running" ? { ...c, status: "ok" as const } : c)),
+				}));
+				break;
+			case "po_decided":
+				patchLast((b) => ({ ...b, po: { toolCallId: e.toolCallId, draft: e.artifact.draft, status: e.artifact.decision, saved: e.artifact.saved } }));
+				break;
 			case "answer":
 				patchLast((b) => ({ ...b, text: e.text || b.text, model: e.model ?? b.model }));
 				break;
@@ -77,22 +88,34 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 		}
 	}
 
-	async function send(text: string) {
+	const waitingForApproval = messages.at(-1)?.po?.status === "pending";
+
+	function send(text: string) {
 		const message = text.trim();
-		if (!message || busy) return;
+		if (!message || busy || waitingForApproval) return;
 		setInput("");
-		setBusy(true);
 		setMessages((ms) => [
 			...ms,
 			{ id: `u${Date.now()}`, role: "user", text: message, tools: [] },
 			{ id: `a${Date.now()}`, role: "assistant", text: "", tools: [], pending: true },
 		]);
+		return run({ message, threadId: threadRef.current }, message);
+	}
 
+	/** The answer to the approval card continues the same assistant bubble. */
+	function decide(decision: PoDecision) {
+		if (busy || !threadRef.current) return;
+		patchLast((b) => ({ ...b, pending: true, error: undefined, stats: undefined }));
+		return run({ threadId: threadRef.current, resume: decision });
+	}
+
+	async function run(body: object, title?: string) {
+		setBusy(true);
 		try {
 			const res = await fetch("/api/chat", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ message, threadId: threadRef.current }),
+				body: JSON.stringify(body),
 			});
 			if (!res.ok || !res.body) {
 				const { error } = await res.json().catch(() => ({ error: "generic" }));
@@ -115,8 +138,8 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 			}
 			patchLast((b) => ({ ...b, pending: false }));
 			if (threadRef.current) {
-				const title = message.length > 60 ? `${message.slice(0, 57)}…` : message;
-				window.dispatchEvent(new CustomEvent(THREAD_EVENT, { detail: { id: threadRef.current, title } }));
+				const short = title && title.length > 60 ? `${title.slice(0, 57)}…` : (title ?? "");
+				window.dispatchEvent(new CustomEvent(THREAD_EVENT, { detail: { id: threadRef.current, title: short } }));
 			}
 		} catch {
 			apply({ type: "error", message: "generic" });
@@ -148,7 +171,7 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 							</div>
 						</div>
 					) : (
-						messages.map((m) => (m.role === "user" ? <UserBubble key={m.id} text={m.text} /> : <AssistantBubble key={m.id} b={m} />))
+						messages.map((m) => (m.role === "user" ? <UserBubble key={m.id} text={m.text} /> : <AssistantBubble key={m.id} b={m} busy={busy} onDecide={decide} />))
 					)}
 					<div ref={bottom} />
 				</div>
@@ -174,12 +197,13 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 						}}
 						rows={1}
 						maxLength={2000}
-						placeholder={C.placeholder}
+						placeholder={waitingForApproval ? C.placeholderPending : C.placeholder}
+						disabled={waitingForApproval}
 						className="max-h-40 min-h-11 flex-1 resize-none rounded-xl border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100"
 					/>
 					<button
 						type="submit"
-						disabled={busy || !input.trim()}
+						disabled={busy || waitingForApproval || !input.trim()}
 						aria-label={C.send}
 						className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-600 text-white transition hover:bg-emerald-700 disabled:opacity-40"
 					>
@@ -199,7 +223,7 @@ function UserBubble({ text }: { text: string }) {
 	);
 }
 
-function AssistantBubble({ b }: { b: Bubble }) {
+function AssistantBubble({ b, busy, onDecide }: { b: Bubble; busy: boolean; onDecide: (d: PoDecision) => void }) {
 	const { t } = useI18n();
 	const C = t.chat;
 	return (
@@ -229,6 +253,7 @@ function AssistantBubble({ b }: { b: Bubble }) {
 					))}
 				</div>
 			)}
+			{b.po && <PoCard card={b.po} busy={busy && b.po.status === "pending"} onDecide={onDecide} />}
 			{b.notes?.map((n) => (
 				<p key={n} className="flex items-center gap-1.5 text-xs text-amber-700">
 					<TriangleAlert className="size-3.5" /> {n}

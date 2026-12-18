@@ -3,7 +3,8 @@ import { HumanMessage, type AIMessage, type AIMessageChunk, type ToolMessage } f
 import { and, count, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getLocale } from "@/i18n/server";
-import { getGraph, type AgentContext, type CustomEvent } from "@/server/agent/graph";
+import { Command } from "@langchain/langgraph";
+import { getGraph, type AgentContext, type CustomEvent, type PoApproval, type PoArtifact } from "@/server/agent/graph";
 import { textOf } from "@/server/agent/messages";
 import { db } from "@/server/db";
 import { runs, threads, type RunStep } from "@/server/db/schema";
@@ -12,10 +13,16 @@ import { currentUser } from "@/server/session";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const body = z.object({
-	threadId: z.uuid().optional(),
-	message: z.string().trim().min(1).max(2000),
-});
+const decision = z.discriminatedUnion("action", [
+	z.object({ action: z.literal("approve"), quantities: z.record(z.string().max(200), z.number().int().min(0).max(10_000)).optional() }),
+	z.object({ action: z.literal("reject"), reason: z.string().trim().max(300).optional() }),
+]);
+
+/** Either a new message, or the answer to an approval card on an existing thread. */
+const body = z.union([
+	z.object({ threadId: z.uuid().optional(), message: z.string().trim().min(1).max(2000) }),
+	z.object({ threadId: z.uuid(), resume: decision }),
+]);
 
 const PER_HOUR = Number(process.env.RATE_LIMIT_PER_HOUR ?? 20);
 const PER_DAY = Number(process.env.DAILY_MESSAGE_LIMIT ?? 400);
@@ -30,6 +37,8 @@ export type ChatEvent =
 	| { type: "tool_calls"; calls: { id: string; name: string; args: Record<string, unknown> }[] }
 	| { type: "tool_results"; results: { id: string; name: string; ok: boolean; ms: number }[] }
 	| { type: "answer"; text: string; model?: string }
+	| { type: "approval"; approval: PoApproval }
+	| { type: "po_decided"; toolCallId: string; artifact: PoArtifact }
 	| { type: "done"; runId: string; model: string | null; inputTokens: number; outputTokens: number; ms: number }
 	| { type: "error"; message: string };
 
@@ -45,7 +54,7 @@ export async function POST(req: Request) {
 	if (!user) return jsonError(401, "not_signed_in");
 	const parsed = body.safeParse(await req.json().catch(() => null));
 	if (!parsed.success) return jsonError(400, "invalid_input");
-	const { message } = parsed.data;
+	const input = parsed.data;
 	const locale = await getLocale();
 	const ip = ipHash(req);
 
@@ -56,21 +65,33 @@ export async function POST(req: Request) {
 	if (hour.n >= PER_HOUR) return jsonError(429, "rate_limited");
 	if (day.n >= PER_DAY) return jsonError(429, "daily_quota");
 
-	let threadId = parsed.data.threadId;
-	if (threadId) {
+	let threadId: string;
+	if ("resume" in input) {
+		threadId = input.threadId;
+		const [owned] = await db.select({ id: threads.id }).from(threads).where(and(eq(threads.id, input.threadId), eq(threads.userId, user.id)));
+		if (!owned) return jsonError(404, "thread_not_found");
+		// Only a run that is paused at an approval can be resumed; a second click finds nothing to resume.
+		const state = await getGraph().getState({ configurable: { thread_id: input.threadId } });
+		if (!state.next.includes("approve_po")) return jsonError(409, "nothing_to_approve");
+		await db.update(threads).set({ updatedAt: new Date() }).where(eq(threads.id, input.threadId));
+	} else if (input.threadId) {
+		threadId = input.threadId;
 		const [owned] = await db.select({ id: threads.id }).from(threads).where(and(eq(threads.id, threadId), eq(threads.userId, user.id)));
 		if (!owned) return jsonError(404, "thread_not_found");
+		// A paused run must be answered on its card first: its tool call has no result yet.
+		const state = await getGraph().getState({ configurable: { thread_id: threadId } });
+		if (state.next.includes("approve_po")) return jsonError(409, "approval_pending");
 		await db.update(threads).set({ updatedAt: new Date() }).where(eq(threads.id, threadId));
 	} else {
 		const [t] = await db
 			.insert(threads)
-			.values({ userId: user.id, title: message.length > 60 ? `${message.slice(0, 57)}…` : message })
+			.values({ userId: user.id, title: input.message.length > 60 ? `${input.message.slice(0, 57)}…` : input.message })
 			.returning({ id: threads.id });
 		threadId = t.id;
 	}
 	const [run] = await db.insert(runs).values({ threadId, userId: user.id, ipHash: ip }).returning({ id: runs.id });
 
-	const ctx: AgentContext = { locale, userName: user.name, role: user.role };
+	const ctx: AgentContext = { locale, userId: user.id, userName: user.name, role: user.role };
 	const encoder = new TextEncoder();
 	const started = Date.now();
 
@@ -81,14 +102,14 @@ export async function POST(req: Request) {
 			let model: string | null = null;
 			let inputTokens = 0;
 			let outputTokens = 0;
-			let toolsStarted = 0;
+			let toolsStarted = started;
 			let error: string | null = null;
 
 			send({ type: "thread", id: threadId! });
 			try {
 				const graph = getGraph();
 				const events = await graph.stream(
-					{ messages: [new HumanMessage(message)] },
+					"resume" in input ? new Command({ resume: input.resume }) : { messages: [new HumanMessage(input.message)] },
 					{
 						configurable: { thread_id: threadId, ...ctx },
 						streamMode: ["messages", "updates", "custom"],
@@ -108,7 +129,13 @@ export async function POST(req: Request) {
 						const text = textOf(msg.content);
 						if (text) send({ type: "token", text });
 					} else if (mode === "updates") {
-						const update = chunk as Record<string, { messages?: unknown[] }>;
+						const update = chunk as Record<string, { messages?: unknown[] } | undefined> & { __interrupt__?: { value: PoApproval }[] };
+						if (update.__interrupt__?.length) {
+							steps.push({ node: "approve_po", ok: true });
+							send({ type: "node", node: "approve_po" });
+							send({ type: "approval", approval: update.__interrupt__[0].value });
+							continue;
+						}
 						if (update.agent) {
 							const reply = update.agent.messages?.at(-1) as AIMessage;
 							inputTokens += reply.usage_metadata?.input_tokens ?? 0;
@@ -124,9 +151,18 @@ export async function POST(req: Request) {
 								send({ type: "answer", text: textOf(reply.content), model: model ?? undefined });
 							}
 						}
-						if (update.tools) {
+						const toolNode = (["tools", "draft_po", "approve_po"] as const).find((n) => update[n]);
+						if (toolNode) {
 							const ms = Date.now() - toolsStarted;
-							const results = (update.tools.messages as ToolMessage[]).map((m) => ({
+							const toolMessages = (update[toolNode]?.messages ?? []) as ToolMessage[];
+							if (toolNode === "draft_po" && !toolMessages.length) {
+								send({ type: "node", node: "draft_po" });
+								continue;
+							}
+							for (const m of toolMessages) {
+								if (m.artifact && (m.artifact as PoArtifact).decision) send({ type: "po_decided", toolCallId: m.tool_call_id, artifact: m.artifact as PoArtifact });
+							}
+							const results = toolMessages.map((m) => ({
 								id: m.tool_call_id,
 								name: m.name ?? "tool",
 								ok: m.status !== "error" && !textOf(m.content).startsWith('{"error"'),
@@ -136,7 +172,7 @@ export async function POST(req: Request) {
 								const step = steps.find((s) => s.tool === r.name && s.ok === undefined);
 								if (step) Object.assign(step, { ok: r.ok, ms });
 							}
-							send({ type: "node", node: "tools" });
+							send({ type: "node", node: toolNode });
 							send({ type: "tool_results", results });
 						}
 					}
