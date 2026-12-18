@@ -3,6 +3,7 @@ import type { PoDraft } from "../po-draft";
 import type { SavedPo } from "../purchase-orders";
 import type { ExtractedInvoice, InvoiceMatch } from "../invoice-match";
 import type { ReceiptResult } from "../invoices";
+import type { RunStep } from "../db/schema";
 
 /** An approval card: waiting for the user, or already decided. */
 export type UiPoCard = { toolCallId: string; draft: PoDraft; status: "pending" | "approved" | "rejected"; saved?: SavedPo[] };
@@ -16,9 +17,12 @@ export type UiReceiptCard = {
 	error?: string;
 };
 
+/** One run (a user turn, or the resume after an approval card) for the graph panel. */
+export type UiRun = { id: string; model: string | null; ms: number | null; tokens: number; steps: RunStep[]; error?: string | null };
+
 /** A chat bubble as the UI shows it, rebuilt from the LangGraph checkpoint. */
 export type UiToolCall = { id: string; name: string; args: Record<string, unknown>; ok?: boolean };
-export type UiMessage = { id: string; role: "user" | "assistant"; text: string; tools: UiToolCall[]; model?: string; po?: UiPoCard; receipt?: UiReceiptCard };
+export type UiMessage = { id: string; role: "user" | "assistant"; text: string; tools: UiToolCall[]; model?: string; po?: UiPoCard; receipt?: UiReceiptCard; runs?: UiRun[] };
 
 /** Gemini may return content as an array of parts; only the text parts are shown. */
 export function textOf(content: unknown): string {

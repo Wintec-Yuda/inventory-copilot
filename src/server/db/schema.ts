@@ -47,7 +47,22 @@ export const runs = copilot.table(
 	(t) => [index("runs_created_idx").on(t.createdAt), index("runs_ip_idx").on(t.ipHash, t.createdAt)],
 );
 
-export type RunStep = { node: string; tool?: string; args?: unknown; ms?: number; ok?: boolean };
+/** One node execution in a run, as the live graph panel shows it. */
+export type RunStep = {
+	id?: string;
+	node: string;
+	status?: "running" | "done" | "error" | "interrupted";
+	ms?: number;
+	/** agent steps: tokens in + out, and the model that answered */
+	tokens?: number;
+	model?: string;
+	/** tool and action steps: the calls the agent made */
+	tools?: { id: string; name: string; args: unknown; ok?: boolean }[];
+	/** older runs stored one entry per tool call */
+	tool?: string;
+	args?: unknown;
+	ok?: boolean;
+};
 
 export const PO_STATUSES = ["sent", "partially_received", "received", "cancelled"] as const;
 export type PoStatus = (typeof PO_STATUSES)[number];
