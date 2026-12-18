@@ -1,0 +1,56 @@
+import type { en as EN } from "./en";
+
+export const id: typeof EN = {
+	meta: { title: "Gudangku Copilot", description: "Asisten AI operasional untuk demo inventory Gudangku" },
+	common: { language: "Bahasa", signOut: "Keluar", openGudangku: "Buka Gudangku", roles: { staff: "Staff", manager: "Manajer", admin: "Admin" } },
+	landing: {
+		badge: "Demo live · AI agent",
+		title: "Tanya apa saja soal gudangmu.",
+		lead: "Gudangku Copilot adalah AI agent untuk aplikasi inventory Gudangku. Ia menjawab pertanyaan soal stok dengan data asli, dan segera bisa menyusun purchase order serta memeriksa invoice supplier, selalu menunggu persetujuanmu sebelum mengubah apa pun.",
+		pick: "Pilih role untuk mulai",
+		pickHint: "Tanpa daftar akun. Kamu bertindak sebagai salah satu user demo Gudangku.",
+		enter: "Chat sebagai",
+		continue: "Lanjutkan chat",
+		how: [
+			{ title: "Data asli, tanpa menebak", body: "Agent memanggil tool ke API Gudangku untuk setiap angka. Tidak pernah menulis SQL dan tidak mengarang angka." },
+			{ title: "Dibangun dengan LangGraph", body: "State graph dengan tool calling, memori percakapan di Postgres, dan streaming setiap langkah secara live." },
+			{ title: "Model gratis, dengan cadangan", body: "Google Gemini dulu, lalu model gratis lain kalau kuota habis. Model yang menjawab selalu ditampilkan." },
+		],
+		stack: "Next.js · LangGraph · Gemini · PostgreSQL",
+		footer: "Proyek portfolio oleh Mochamad Yuda Trinurais. Semua perusahaan dan data dalam demo ini fiktif.",
+	},
+	chat: {
+		newChat: "Chat baru",
+		history: "Percakapan",
+		empty: "Belum ada percakapan.",
+		greeting: (name: string) => `Halo ${name.split(" ")[0]}, mau tahu apa?`,
+		hint: "Aku membaca data live dari Gudangku: stok, nilai stok, pergerakan barang, dan supplier.",
+		suggestions: [
+			"Produk apa saja yang stoknya di bawah minimum?",
+			"Berapa nilai stok per gudang?",
+			"Barang apa yang paling banyak keluar 30 hari terakhir?",
+			"Siapa supplier terakhir lampu LED kita, dan berapa harganya?",
+		],
+		placeholder: "Tanya soal stok, supplier, pergerakan barang…",
+		send: "Kirim",
+		thinking: "Sedang berpikir…",
+		answeredBy: "dijawab oleh",
+		switchedModel: (from: string) => `${from} sedang tidak tersedia, pindah ke model berikutnya`,
+		tools: {
+			get_catalog: "Cek daftar gudang dan supplier",
+			search_products: "Cari produk",
+			get_low_stock: "Cek stok menipis",
+			get_stock_value: "Hitung nilai stok",
+			get_movements: "Ringkas pergerakan barang",
+			get_supplier_history: "Cek riwayat supplier",
+		},
+		errors: {
+			rate_limited: "Kamu sudah mengirim banyak pesan dalam satu jam ini. Tunggu sebentar lalu coba lagi.",
+			daily_quota: "Kuota AI gratis untuk demo hari ini sudah habis. Coba lagi besok ya.",
+			model_unavailable: "Model AI sedang sibuk. Coba lagi sebentar lagi.",
+			too_many_steps: "Langkahnya terlalu banyak. Coba pertanyaan yang lebih spesifik.",
+			generic: "Ada yang salah. Coba lagi ya.",
+		},
+		disclaimer: "AI bisa keliru. Angka diambil dari data demo live Gudangku.",
+	},
+};

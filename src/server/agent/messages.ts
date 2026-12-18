@@ -1,0 +1,44 @@
+import type { BaseMessage } from "@langchain/core/messages";
+
+/** A chat bubble as the UI shows it, rebuilt from the LangGraph checkpoint. */
+export type UiToolCall = { id: string; name: string; args: Record<string, unknown>; ok?: boolean };
+export type UiMessage = { id: string; role: "user" | "assistant"; text: string; tools: UiToolCall[]; model?: string };
+
+/** Gemini may return content as an array of parts; only the text parts are shown. */
+export function textOf(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (Array.isArray(content)) {
+		return content
+			.map((p) => (typeof p === "string" ? p : p && typeof p === "object" && "text" in p && typeof p.text === "string" ? p.text : ""))
+			.join("");
+	}
+	return "";
+}
+
+export function toUiMessages(messages: BaseMessage[]): UiMessage[] {
+	const out: UiMessage[] = [];
+	let bubble: UiMessage | null = null;
+	for (const [i, m] of messages.entries()) {
+		const type = m.getType();
+		if (type === "human") {
+			bubble = null;
+			out.push({ id: m.id ?? `m${i}`, role: "user", text: textOf(m.content), tools: [] });
+		} else if (type === "ai") {
+			if (!bubble) {
+				bubble = { id: m.id ?? `m${i}`, role: "assistant", text: "", tools: [] };
+				out.push(bubble);
+			}
+			const ai = m as BaseMessage & { tool_calls?: { id?: string; name: string; args: Record<string, unknown> }[] };
+			for (const c of ai.tool_calls ?? []) bubble.tools.push({ id: c.id ?? `${c.name}${bubble.tools.length}`, name: c.name, args: c.args });
+			const text = textOf(m.content);
+			if (text) bubble.text = text;
+			const label = (m.response_metadata as { model_label?: string } | undefined)?.model_label;
+			if (label) bubble.model = label;
+		} else if (type === "tool" && bubble) {
+			const tm = m as BaseMessage & { tool_call_id: string };
+			const call = bubble.tools.find((c) => c.id === tm.tool_call_id);
+			if (call) call.ok = !textOf(m.content).startsWith('{"error"');
+		}
+	}
+	return out;
+}
