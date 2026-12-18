@@ -15,6 +15,13 @@
       "when": 1797560887107,
       "tag": "0001_purchase_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797562198180,
+      "tag": "0002_invoices",
+      "breakpoints": true
     }
   ]
 }

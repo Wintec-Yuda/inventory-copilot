@@ -142,3 +142,16 @@ export const draftPurchaseOrders = tool(async () => JSON.stringify({ error: "han
 		warehouse: z.string().optional().describe("Delivery warehouse code: KDR, MLG or SBY. Defaults to SBY (main warehouse)."),
 	}),
 });
+
+/**
+ * Action tool, routed to the extract_invoice → match_invoice → approve_receipt → post_receipt nodes.
+ * It takes no text argument on purpose: the nodes read the invoice from the user's own message, so
+ * the model cannot paraphrase or alter it on the way.
+ */
+export const RECEIVE_INVOICE_TOOL = "receive_invoice";
+export const receiveInvoiceTool = tool(async () => JSON.stringify({ error: "handled by the invoice nodes" }), {
+	name: RECEIVE_INVOICE_TOOL,
+	description:
+		"Process the supplier invoice the user pasted in their latest message: extract it, match it to its purchase order, flag differences, and show the user a goods-receipt card. Stock is only booked into Gudangku after the user approves the card.",
+	schema: z.object({}),
+});

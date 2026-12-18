@@ -54,10 +54,13 @@ export function availableModels(): ModelEntry[] {
 	return ready.length ? ready : chain;
 }
 
-/** Rate limits, overload and timeouts move on to the next model; anything else is a real bug. */
+/**
+ * Free models fail in many transient ways (429 quota, 5xx, timeouts, "Failed to parse stream"), so any
+ * error moves on to the next model. Only a rejected request or key (400/401/403) is not retried
+ * elsewhere, since the next model would fail the same way.
+ */
 export function shouldFallBack(err: unknown) {
-	const e = err as { status?: number; name?: string; message?: string };
-	if (e?.name === "AbortError" || e?.name === "TimeoutError") return true;
-	if (typeof e?.status === "number") return e.status === 429 || e.status >= 500 || e.status === 404;
-	return /429|quota|rate|overload|unavailable|timeout|ECONNRESET|fetch failed/i.test(e?.message ?? "");
+	const e = err as { status?: number; message?: string };
+	if (typeof e?.status === "number" && [400, 401, 403].includes(e.status)) return false;
+	return !/API key not valid|PERMISSION_DENIED/i.test(e?.message ?? "");
 }

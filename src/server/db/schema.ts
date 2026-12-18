@@ -98,3 +98,29 @@ export const purchaseOrderItems = copilot.table(
 		check("purchase_order_items_quantity_check", sql`${t.quantity} > 0`),
 	],
 );
+
+export const INVOICE_STATUSES = ["received", "rejected"] as const;
+
+/** Supplier invoices the user decided on: what was extracted, how it matched the PO, and the Gudangku receipt. */
+export const invoices = copilot.table(
+	"invoices",
+	{
+		id: id(),
+		supplier: text("supplier").notNull(),
+		invoiceNumber: text("invoice_number").notNull(),
+		purchaseOrderId: uuid("purchase_order_id").references(() => purchaseOrders.id, { onDelete: "set null" }),
+		status: text("status", { enum: INVOICE_STATUSES }).notNull(),
+		rawText: text("raw_text").notNull(),
+		extracted: jsonb("extracted").notNull(),
+		match: jsonb("match").notNull(),
+		gudangkuTransactionId: uuid("gudangku_transaction_id"),
+		gudangkuTransactionNumber: text("gudangku_transaction_number"),
+		threadId: uuid("thread_id").references(() => threads.id, { onDelete: "set null" }),
+		decidedBy: uuid("decided_by").notNull(),
+		createdAt: createdAt(),
+	},
+	(t) => [
+		index("invoices_supplier_number_idx").on(t.supplier, t.invoiceNumber),
+		check("invoices_status_check", sql`${t.status} in ('received','rejected')`),
+	],
+);

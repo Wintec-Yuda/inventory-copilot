@@ -4,7 +4,7 @@ import { and, count, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getLocale } from "@/i18n/server";
 import { Command } from "@langchain/langgraph";
-import { getGraph, type AgentContext, type CustomEvent, type PoApproval, type PoArtifact } from "@/server/agent/graph";
+import { APPROVAL_NODES, getGraph, type AgentContext, type Approval, type Artifact, type CustomEvent } from "@/server/agent/graph";
 import { textOf } from "@/server/agent/messages";
 import { db } from "@/server/db";
 import { runs, threads, type RunStep } from "@/server/db/schema";
@@ -20,7 +20,7 @@ const decision = z.discriminatedUnion("action", [
 
 /** Either a new message, or the answer to an approval card on an existing thread. */
 const body = z.union([
-	z.object({ threadId: z.uuid().optional(), message: z.string().trim().min(1).max(2000) }),
+	z.object({ threadId: z.uuid().optional(), message: z.string().trim().min(1).max(8000) }),
 	z.object({ threadId: z.uuid(), resume: decision }),
 ]);
 
@@ -37,8 +37,8 @@ export type ChatEvent =
 	| { type: "tool_calls"; calls: { id: string; name: string; args: Record<string, unknown> }[] }
 	| { type: "tool_results"; results: { id: string; name: string; ok: boolean; ms: number }[] }
 	| { type: "answer"; text: string; model?: string }
-	| { type: "approval"; approval: PoApproval }
-	| { type: "po_decided"; toolCallId: string; artifact: PoArtifact }
+	| { type: "approval"; approval: Approval }
+	| { type: "decided"; toolCallId: string; artifact: Artifact }
 	| { type: "done"; runId: string; model: string | null; inputTokens: number; outputTokens: number; ms: number }
 	| { type: "error"; message: string };
 
@@ -72,7 +72,7 @@ export async function POST(req: Request) {
 		if (!owned) return jsonError(404, "thread_not_found");
 		// Only a run that is paused at an approval can be resumed; a second click finds nothing to resume.
 		const state = await getGraph().getState({ configurable: { thread_id: input.threadId } });
-		if (!state.next.includes("approve_po")) return jsonError(409, "nothing_to_approve");
+		if (!state.next.some((n) => APPROVAL_NODES.includes(n))) return jsonError(409, "nothing_to_approve");
 		await db.update(threads).set({ updatedAt: new Date() }).where(eq(threads.id, input.threadId));
 	} else if (input.threadId) {
 		threadId = input.threadId;
@@ -80,7 +80,7 @@ export async function POST(req: Request) {
 		if (!owned) return jsonError(404, "thread_not_found");
 		// A paused run must be answered on its card first: its tool call has no result yet.
 		const state = await getGraph().getState({ configurable: { thread_id: threadId } });
-		if (state.next.includes("approve_po")) return jsonError(409, "approval_pending");
+		if (state.next.some((n) => APPROVAL_NODES.includes(n))) return jsonError(409, "approval_pending");
 		await db.update(threads).set({ updatedAt: new Date() }).where(eq(threads.id, threadId));
 	} else {
 		const [t] = await db
@@ -129,10 +129,11 @@ export async function POST(req: Request) {
 						const text = textOf(msg.content);
 						if (text) send({ type: "token", text });
 					} else if (mode === "updates") {
-						const update = chunk as Record<string, { messages?: unknown[] } | undefined> & { __interrupt__?: { value: PoApproval }[] };
+						const update = chunk as Record<string, { messages?: unknown[] } | undefined> & { __interrupt__?: { value: Approval }[] };
 						if (update.__interrupt__?.length) {
-							steps.push({ node: "approve_po", ok: true });
-							send({ type: "node", node: "approve_po" });
+							const node = update.__interrupt__[0].value.kind === "receipt" ? "approve_receipt" : "approve_po";
+							steps.push({ node, ok: true });
+							send({ type: "node", node });
 							send({ type: "approval", approval: update.__interrupt__[0].value });
 							continue;
 						}
@@ -151,16 +152,17 @@ export async function POST(req: Request) {
 								send({ type: "answer", text: textOf(reply.content), model: model ?? undefined });
 							}
 						}
-						const toolNode = (["tools", "draft_po", "approve_po"] as const).find((n) => update[n]);
+						const toolNode = (["tools", "draft_po", "approve_po", "extract_invoice", "match_invoice", "approve_receipt", "post_receipt"] as const).find((n) => update[n]);
 						if (toolNode) {
 							const ms = Date.now() - toolsStarted;
 							const toolMessages = (update[toolNode]?.messages ?? []) as ToolMessage[];
-							if (toolNode === "draft_po" && !toolMessages.length) {
-								send({ type: "node", node: "draft_po" });
+							if (!toolMessages.length) {
+								steps.push({ node: toolNode, ms: Date.now() - toolsStarted, ok: true });
+								send({ type: "node", node: toolNode });
 								continue;
 							}
 							for (const m of toolMessages) {
-								if (m.artifact && (m.artifact as PoArtifact).decision) send({ type: "po_decided", toolCallId: m.tool_call_id, artifact: m.artifact as PoArtifact });
+								if ((m.artifact as Artifact | undefined)?.kind) send({ type: "decided", toolCallId: m.tool_call_id, artifact: m.artifact as Artifact });
 							}
 							const results = toolMessages.map((m) => ({
 								id: m.tool_call_id,

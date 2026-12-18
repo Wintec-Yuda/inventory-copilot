@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, Check, Cpu, Loader2, TriangleAlert, Wrench, X } from "lucide-react";
+import { ArrowUp, Check, Cpu, FileText, Loader2, TriangleAlert, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -9,6 +9,7 @@ import { useI18n } from "@/i18n/client";
 import { cn } from "@/lib/utils";
 import type { UiMessage, UiToolCall } from "@/server/agent/messages";
 import { PoCard, type PoDecision } from "./po-card";
+import { ReceiptCard } from "./receipt-card";
 import { THREAD_EVENT } from "./thread-list";
 
 type LiveTool = UiToolCall & { status: "running" | "ok" | "error"; ms?: number };
@@ -16,7 +17,17 @@ type Bubble = Omit<UiMessage, "tools"> & { tools: LiveTool[]; notes?: string[]; 
 
 const fromUi = (m: UiMessage): Bubble => ({ ...m, tools: m.tools.map((c) => ({ ...c, status: c.ok === false ? "error" : "ok" })) });
 
-export function Chat({ userName, threadId: initialThread, initial }: { userName: string; threadId?: string; initial: UiMessage[] }) {
+export function Chat({
+	userName,
+	threadId: initialThread,
+	initial,
+	gudangkuUrl,
+}: {
+	userName: string;
+	threadId?: string;
+	initial: UiMessage[];
+	gudangkuUrl: string;
+}) {
 	const { t } = useI18n();
 	const C = t.chat;
 	const [messages, setMessages] = useState<Bubble[]>(() => initial.map(fromUi));
@@ -69,13 +80,21 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 			case "approval":
 				patchLast((b) => ({
 					...b,
-					po: { toolCallId: "", draft: e.approval.draft, status: "pending" },
+					...(e.approval.kind === "purchase_order"
+						? { po: { toolCallId: "", draft: e.approval.draft, status: "pending" as const } }
+						: { receipt: { invoice: e.approval.invoice, match: e.approval.match, status: "pending" as const } }),
 					tools: b.tools.map((c) => (c.status === "running" ? { ...c, status: "ok" as const } : c)),
 				}));
 				break;
-			case "po_decided":
-				patchLast((b) => ({ ...b, po: { toolCallId: e.toolCallId, draft: e.artifact.draft, status: e.artifact.decision, saved: e.artifact.saved } }));
+			case "decided": {
+				const a = e.artifact;
+				patchLast((b) =>
+					a.kind === "purchase_order"
+						? { ...b, po: { toolCallId: e.toolCallId, draft: a.draft, status: a.decision, saved: a.saved } }
+						: { ...b, receipt: { invoice: a.invoice, match: a.match, status: a.decision, result: a.result, error: a.error } },
+				);
 				break;
+			}
 			case "answer":
 				patchLast((b) => ({ ...b, text: e.text || b.text, model: e.model ?? b.model }));
 				break;
@@ -88,7 +107,24 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 		}
 	}
 
-	const waitingForApproval = messages.at(-1)?.po?.status === "pending";
+	const last = messages.at(-1);
+	const waitingForApproval = last?.po?.status === "pending" || last?.receipt?.status === "pending";
+	const [picker, setPicker] = useState<"closed" | "open" | "loading">("closed");
+
+	async function pickSample(id: string) {
+		setPicker("loading");
+		try {
+			const res = await fetch(`/api/samples/invoice?id=${id}`);
+			const body = await res.json();
+			if (!res.ok) throw new Error(body.error);
+			setInput(`${C.invoicePicker.prefix}\n\n${body.text}`);
+			setPicker("closed");
+			box.current?.focus();
+		} catch {
+			setPicker("open");
+			alert(C.invoicePicker.failed);
+		}
+	}
 
 	function send(text: string) {
 		const message = text.trim();
@@ -171,7 +207,7 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 							</div>
 						</div>
 					) : (
-						messages.map((m) => (m.role === "user" ? <UserBubble key={m.id} text={m.text} /> : <AssistantBubble key={m.id} b={m} busy={busy} onDecide={decide} />))
+						messages.map((m) => (m.role === "user" ? <UserBubble key={m.id} text={m.text} /> : <AssistantBubble key={m.id} b={m} busy={busy} gudangkuUrl={gudangkuUrl} onDecide={decide} />))
 					)}
 					<div ref={bottom} />
 				</div>
@@ -184,7 +220,47 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 				}}
 				className="border-t bg-background"
 			>
-				<div className="mx-auto flex max-w-3xl items-end gap-2 px-4 py-3">
+				<div className="relative mx-auto flex max-w-3xl items-end gap-2 px-4 py-3">
+					{picker !== "closed" && (
+						<div className="absolute right-4 bottom-full left-4 z-10 mb-2 rounded-2xl border bg-background p-3 shadow-lg">
+							<div className="flex items-start justify-between gap-2">
+								<div>
+									<p className="text-sm font-medium">{C.invoicePicker.title}</p>
+									<p className="text-xs text-muted-foreground">{C.invoicePicker.hint}</p>
+								</div>
+								<button type="button" onClick={() => setPicker("closed")} aria-label="Close" className="rounded-md p-1 text-muted-foreground hover:bg-muted">
+									<X className="size-4" />
+								</button>
+							</div>
+							<div className="mt-3 grid gap-2 sm:grid-cols-3">
+								{Object.entries(C.invoicePicker.samples).map(([id, sample]) => (
+									<button
+										key={id}
+										type="button"
+										disabled={picker === "loading"}
+										onClick={() => pickSample(id)}
+										className="rounded-xl border px-3 py-2.5 text-left transition hover:border-emerald-300 hover:bg-emerald-50/40 disabled:opacity-50"
+									>
+										<span className="block text-sm font-medium">{sample.title}</span>
+										<span className="block text-xs text-muted-foreground">{sample.body}</span>
+									</button>
+								))}
+							</div>
+							{picker === "loading" && (
+								<p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+									<Loader2 className="size-3.5 animate-spin" /> {C.invoicePicker.loading}
+								</p>
+							)}
+						</div>
+					)}
+					<button
+						type="button"
+						disabled={busy || waitingForApproval}
+						onClick={() => setPicker((p) => (p === "closed" ? "open" : "closed"))}
+						className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border bg-background px-3 text-sm text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:opacity-40"
+					>
+						<FileText className="size-4" /> <span className="hidden sm:inline">{C.invoicePicker.button}</span>
+					</button>
 					<textarea
 						ref={box}
 						value={input}
@@ -195,8 +271,8 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 								send(input);
 							}
 						}}
-						rows={1}
-						maxLength={2000}
+						rows={Math.min(Math.max(input.split("\n").length, 1), 8)}
+						maxLength={8000}
 						placeholder={waitingForApproval ? C.placeholderPending : C.placeholder}
 						disabled={waitingForApproval}
 						className="max-h-40 min-h-11 flex-1 resize-none rounded-xl border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100"
@@ -218,12 +294,12 @@ export function Chat({ userName, threadId: initialThread, initial }: { userName:
 function UserBubble({ text }: { text: string }) {
 	return (
 		<div className="flex justify-end">
-			<div className="max-w-[85%] rounded-2xl rounded-br-md bg-emerald-600 px-4 py-2.5 text-sm whitespace-pre-wrap text-white">{text}</div>
+			<div className="max-h-80 max-w-[85%] overflow-y-auto rounded-2xl rounded-br-md bg-emerald-600 px-4 py-2.5 text-sm whitespace-pre-wrap text-white">{text}</div>
 		</div>
 	);
 }
 
-function AssistantBubble({ b, busy, onDecide }: { b: Bubble; busy: boolean; onDecide: (d: PoDecision) => void }) {
+function AssistantBubble({ b, busy, gudangkuUrl, onDecide }: { b: Bubble; busy: boolean; gudangkuUrl: string; onDecide: (d: PoDecision) => void }) {
 	const { t } = useI18n();
 	const C = t.chat;
 	return (
@@ -254,6 +330,7 @@ function AssistantBubble({ b, busy, onDecide }: { b: Bubble; busy: boolean; onDe
 				</div>
 			)}
 			{b.po && <PoCard card={b.po} busy={busy && b.po.status === "pending"} onDecide={onDecide} />}
+			{b.receipt && <ReceiptCard card={b.receipt} busy={busy && b.receipt.status === "pending"} gudangkuUrl={gudangkuUrl} onDecide={onDecide} />}
 			{b.notes?.map((n) => (
 				<p key={n} className="flex items-center gap-1.5 text-xs text-amber-700">
 					<TriangleAlert className="size-3.5" /> {n}
